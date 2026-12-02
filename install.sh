@@ -11,7 +11,7 @@
 #   3. copies it to /opt/netscope, owned by root
 #   4. creates a 'netscope' group, adds you to it, and lets only that group run the app
 #   5. gives the app packet-capture capabilities, so it runs without sudo
-#   6. adds a menu entry and a 'netscope-gui' command (works right away, no re-login needed)
+#   6. adds a menu entry and the 'netscope-gui' and 'netscope' commands (work right away, no re-login)
 #
 # Why the group: an executable with capabilities is privileged, and Qt reads environment variables
 # (plugin paths) at start-up. Restricting it to a group you choose (as Wireshark does with dumpcap)
@@ -21,6 +21,7 @@ set -euo pipefail
 PREFIX=/opt/netscope
 GROUP=netscope
 BIN_LINK=/usr/local/bin/netscope-gui
+CLI_LINK=/usr/local/bin/netscope
 DESKTOP_FILE=/usr/share/applications/netscope.desktop
 CAPS="cap_net_raw,cap_net_admin"
 EXTRA_CAPS="cap_sys_ptrace,cap_dac_read_search"
@@ -38,7 +39,7 @@ Usage: ./install.sh [options]
   --all-processes   also show which process owns *other users'* sockets (system services,
                     containers). Adds $EXTRA_CAPS, which lets netscope read any
                     process's details: only use this on a machine where you are the only user.
-  --rebuild         rebuild even if dist/netscope already exists
+  --rebuild         rebuild even if dist/netscope is up to date
   --prefix DIR      install location (default $PREFIX)
   -y, --yes         don't ask for confirmation
   --dry-run         print the commands instead of running them
@@ -92,9 +93,10 @@ TARGET_USER=${SUDO_USER:-$USER}
 # ---------------------------------------------------------------------------------------------
 if [[ $UNINSTALL == 1 ]]; then
   bold "Uninstalling netscope"
-  confirm "Remove $PREFIX, $BIN_LINK and the menu entry?" || exit 0
+  confirm "Remove $PREFIX, the netscope and netscope-gui commands and the menu entry?" || exit 0
   as_root rm -rf -- "$PREFIX"
   as_root rm -f -- "$BIN_LINK" "$DESKTOP_FILE"
+  if [[ -e "$CLI_LINK" ]] && grep 'written by install.sh' "$CLI_LINK" >/dev/null; then as_root rm -f -- "$CLI_LINK"; fi
   if getent group "$GROUP" >/dev/null; then
     as_root groupdel "$GROUP" || warn "Could not remove group '$GROUP'; remove it with: sudo groupdel $GROUP"
   fi
@@ -143,7 +145,8 @@ build_with_python() {
   run "$REPO_DIR/build/venv/bin/pip" install -q ".[gui,geoip]" -r packaging/requirements-build.txt
   run env PATH="$REPO_DIR/build/venv/bin:$PATH" bash packaging/build.sh
 }
-if [[ -x "$BUILD_DIR/netscope" && $REBUILD == 0 ]]; then
+if [[ -x "$BUILD_DIR/netscope" && $REBUILD == 0 ]] \
+   && [[ -z "$(find src packaging pyproject.toml -newer "$BUILD_DIR/netscope" -print -quit)" ]]; then
   info "Using the existing build in dist/netscope (pass --rebuild to build again)."
 elif command -v docker >/dev/null && docker info >/dev/null 2>&1; then
   build_with_docker
@@ -187,26 +190,41 @@ as_root setcap "$caps+eip" "$PREFIX/netscope"
 [[ $DRY_RUN == 1 ]] || info "$(getcap "$PREFIX/netscope")"
 
 # ---------------------------------------------------------------------------------------------
-bold "6/6 Menu entry and command"
-# The wrapper uses 'sg' when the current login session does not have the group yet (right after
-# install), so there is no need to log out and back in.
-wrapper="#!/usr/bin/env bash
+bold "6/6 Menu entry and commands"
+# Right after install, the current login session does not have the new group yet. The launcher
+# then starts netscope with the group through 'sg' (Debian, Fedora) or 'newgrp' (Arch has no sg),
+# so there is no need to log out and back in.
+# shellcheck disable=SC2016  # the template is expanded by the launcher, not here
+launcher_template='#!/usr/bin/env bash
 # netscope launcher (written by install.sh)
-in_list() { tr ', ' '\\n\\n' | grep -x \"\$1\" >/dev/null; }
-if id -nG | in_list $GROUP; then exec $PREFIX/netscope \"\$@\"; fi
-if getent group $GROUP | cut -d: -f4 | in_list \"\$(id -un)\"; then
-  # added to the group after this login session started: no need to log out and back in
-  exec sg $GROUP -c \"$PREFIX/netscope \$(printf '%q ' \"\$@\")\"
+BIN=@PREFIX@/netscope
+args=(@MODE@ "$@")
+in_list() { tr ", " "\n\n" | grep -x "$1" >/dev/null; }
+if id -nG | in_list @GROUP@; then exec "$BIN" "${args[@]}"; fi
+if getent group @GROUP@ | cut -d: -f4 | in_list "$(id -un)"; then
+  # in the group, but this login session started before you were added
+  cmd="exec $BIN$(printf " %q" "${args[@]}")"
+  if command -v sg >/dev/null; then exec sg @GROUP@ -c "$cmd"; fi
+  # newgrp runs your login shell and reads the command from stdin (works for bash, zsh, fish)
+  NETSCOPE_LAUNCH=$cmd exec newgrp @GROUP@ <<<"exec bash -c \"\$NETSCOPE_LAUNCH\""
 fi
-echo \"netscope: \$(id -un) is not allowed to run netscope (not in the '$GROUP' group).\" >&2
-echo \"An administrator can allow it with: sudo usermod -aG $GROUP \$(id -un)\" >&2
-exit 1"
-if [[ $DRY_RUN == 1 ]]; then
-  printf '  [dry-run] write %s\n' "$BIN_LINK"
-else
-  printf '%s\n' "$wrapper" | as_root tee "$BIN_LINK" >/dev/null
-  as_root chmod 0755 "$BIN_LINK"
-fi
+echo "netscope: $(id -un) is not allowed to run netscope (not in the @GROUP@ group)." >&2
+echo "An administrator can allow it with: sudo usermod -aG @GROUP@ $(id -un)" >&2
+exit 1'
+write_launcher() {  # write_launcher PATH MODE
+  local path=$1 text=$launcher_template
+  text=${text//@PREFIX@/$PREFIX}; text=${text//@GROUP@/$GROUP}; text=${text//@MODE@/$2}
+  if [[ -e "$path" ]] && ! grep 'written by install.sh' "$path" >/dev/null; then
+    warn "$path exists and was not written by this installer; leaving it alone."
+    return
+  fi
+  if [[ $DRY_RUN == 1 ]]; then printf '  [dry-run] write %s\n' "$path"; return; fi
+  printf '%s\n' "$text" | as_root tee "$path" >/dev/null
+  as_root chmod 0755 "$path"
+}
+write_launcher "$BIN_LINK" ""
+write_launcher "$CLI_LINK" "cli"
+info "Commands: netscope-gui (desktop app), netscope (command line)"
 desktop="[Desktop Entry]
 Type=Application
 Name=netscope
