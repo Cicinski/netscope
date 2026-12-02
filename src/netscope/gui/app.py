@@ -13,7 +13,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-dns", action="store_true", help="do not reverse-resolve remote addresses")
     ap.add_argument("--retention-days", type=float, default=7.0, help="history retention (default 7 days)")
     ap.add_argument("--smoke-test", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--check-capture", action="store_true",
+                    help="check that packet capture works with the current permissions, then exit")
     args = ap.parse_args(argv if argv is not None else sys.argv[1:])
+
+    if args.check_capture:
+        return check_capture()
 
     from PySide6.QtCore import QSettings, QTimer
     from PySide6.QtWidgets import QApplication
@@ -55,6 +60,21 @@ def main(argv: list[str] | None = None) -> int:
     if history:
         history.close()
     return rc
+
+
+def check_capture() -> int:
+    """Exit 0 if packets can be captured, 3 if only the socket table is available."""
+    from ..capture import Monitor
+    from ..engine import Engine
+
+    mon = Monitor(Engine())
+    status = mon.start()
+    mon.stop()
+    if status.mode == "packets":
+        print(f"netscope: packet capture OK on {', '.join(status.devices)}")
+        return 0
+    print(f"netscope: sockets only. {status.message}")
+    return 3
 
 
 if __name__ == "__main__":

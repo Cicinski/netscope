@@ -46,7 +46,17 @@ Only set capabilities on a copy that ordinary users cannot modify (owned by root
 
 ## Install and run
 
-Download `netscope-linux-x86_64` or `netscope-windows-x86_64` from the CI artifacts or releases, unpack it, and run `netscope` / `netscope.exe`. No Python needed.
+**Linux, one command** (from a clone of this repository):
+
+```bash
+./install.sh              # libpcap if missing, build, install to /opt/netscope, capture rights, menu entry
+./install.sh --dry-run    # see every step first, change nothing
+./install.sh --uninstall
+```
+
+The script builds the app in Docker (or with a local Python 3.10–3.13), installs it owned by root, and gives it the `cap_net_raw,cap_net_admin` capabilities, so it runs **without sudo**. Only members of a new `netscope` group can run it, and the script adds you to that group. The `netscope-gui` command works straight away, without logging out. Add `--all-processes` to also see which process owns other users' sockets.
+
+**Or manually:** download `netscope-linux-x86_64` or `netscope-windows-x86_64` from the CI artifacts or releases, unpack it, and run `netscope` / `netscope.exe`. No Python needed.
 
 From source:
 ```bash
