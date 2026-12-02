@@ -4,6 +4,7 @@
 #   ./install.sh              build (if needed) and install to /opt/netscope, with capture rights
 #   ./install.sh --clean      clean install: wipe the previous install and build, rebuild from scratch
 #   ./install.sh --dry-run    show what would be done, change nothing
+#   (run it as yourself; started with sudo it continues as you and uses sudo only where needed)
 #   ./install.sh --uninstall  remove netscope (or ./uninstall.sh; add --purge to remove your data too)
 #
 # What it does:
@@ -55,6 +56,7 @@ Usage: ./install.sh [options]
 EOF
 }
 
+ORIG_ARGS=("$@")  # kept for re-running as the invoking user (see below)
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --all-processes) ALL_PROCESSES=1 ;;
@@ -94,11 +96,17 @@ confirm() {
 }
 
 [[ "$(uname -s)" == Linux ]] || die "This installer is for Linux. On Windows, install Npcap and run netscope.exe."
-if [[ $EUID == 0 && -z "${SUDO_USER:-}" ]]; then
-  die "Run this as your normal user (it uses sudo where needed), not as root."
+if [[ $EUID == 0 ]]; then
+  if [[ -z "${SUDO_USER:-}" || "$SUDO_USER" == root ]]; then
+    die "Run this as your normal user (it uses sudo where needed), not as root."
+  fi
+  # Started with 'sudo ./install.sh': continue as the user who ran sudo, so the build output in this
+  # repository stays theirs and the capture check runs as them. Only the steps that need root use
+  # sudo (the password just typed is normally still cached).
+  info "Started with sudo: continuing as $SUDO_USER, using sudo only where root is needed."
+  exec sudo -u "$SUDO_USER" -H -- bash "$REPO_DIR/install.sh" "${ORIG_ARGS[@]}"
 fi
-# the user to add to the group: whoever ran sudo, or yourself (ignore a SUDO_USER leaked into a non-root shell)
-if [[ $EUID == 0 ]]; then TARGET_USER=$SUDO_USER; else TARGET_USER=$(id -un); fi
+TARGET_USER=$(id -un)  # the user who gets added to the netscope group
 
 # ---------------------------------------------------------------------------------------------
 USER_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
