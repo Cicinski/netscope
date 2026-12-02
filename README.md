@@ -51,6 +51,8 @@ Only set capabilities on a copy that ordinary users cannot modify (owned by root
 ```bash
 ./install.sh              # libpcap if missing, build, install to /opt/netscope, capture rights, menu entry
 ./install.sh --dry-run    # see every step first, change nothing
+./install.sh --clean      # clean install: remove the old install and build, rebuild from scratch (keeps history)
+./install.sh --clean --purge   # same, and start with no history or settings
 ./uninstall.sh            # remove the app, commands, menu entry and group; keeps your history
 ./uninstall.sh --purge    # also remove history, settings, GeoIP files, build output, Docker image
 ```

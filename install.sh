@@ -2,6 +2,7 @@
 # netscope installer for Linux.
 #
 #   ./install.sh              build (if needed) and install to /opt/netscope, with capture rights
+#   ./install.sh --clean      clean install: wipe the previous install and build, rebuild from scratch
 #   ./install.sh --dry-run    show what would be done, change nothing
 #   ./install.sh --uninstall  remove netscope (or ./uninstall.sh; add --purge to remove your data too)
 #
@@ -32,6 +33,7 @@ ALL_PROCESSES=0
 REBUILD=0
 ASSUME_YES=0
 PURGE=0
+CLEAN=0
 
 usage() {
   cat <<EOF
@@ -41,11 +43,13 @@ Usage: ./install.sh [options]
                     containers). Adds $EXTRA_CAPS, which lets netscope read any
                     process's details: only use this on a machine where you are the only user.
   --rebuild         rebuild even if dist/netscope is up to date
+  --clean           clean install: remove the previous install and build, rebuild from scratch
+                    (no Docker cache), install again. Keeps your history unless --purge.
   --prefix DIR      install location (default $PREFIX)
   -y, --yes         don't ask for confirmation
   --dry-run         print the commands instead of running them
   --uninstall       remove netscope (keeps your history and settings)
-  --purge           with --uninstall: also remove history, settings, build files, Docker image
+  --purge           with --uninstall or --clean: also remove your history, settings, GeoIP files
   -h, --help        this help
 EOF
 }
@@ -59,6 +63,7 @@ while [[ $# -gt 0 ]]; do
     --dry-run) DRY_RUN=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --purge) PURGE=1 ;;
+    --clean) CLEAN=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -91,24 +96,16 @@ confirm() {
 if [[ $EUID == 0 && -z "${SUDO_USER:-}" ]]; then
   die "Run this as your normal user (it uses sudo where needed), not as root."
 fi
-TARGET_USER=${SUDO_USER:-$USER}
+# the user to add to the group: whoever ran sudo, or yourself (ignore a SUDO_USER leaked into a non-root shell)
+if [[ $EUID == 0 ]]; then TARGET_USER=$SUDO_USER; else TARGET_USER=$(id -un); fi
 
 # ---------------------------------------------------------------------------------------------
-if [[ $UNINSTALL == 1 ]]; then
-  user_home=$(getent passwd "$TARGET_USER" | cut -d: -f6)
-  data_dirs=("$user_home/.local/share/netscope" "$user_home/.config/netscope")
-  ours() { [[ -e "$1" ]] && grep 'written by install.sh' "$1" >/dev/null; }
+USER_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
+DATA_DIRS=("$USER_HOME/.local/share/netscope" "$USER_HOME/.config/netscope")
+[[ $CLEAN == 1 && $UNINSTALL == 1 ]] && die "--clean and --uninstall cannot be combined."
 
-  bold "Uninstalling netscope"
-  info "Removes: $PREFIX, the netscope and netscope-gui commands, the menu entry, the '$GROUP' group."
-  if [[ $PURGE == 1 ]]; then
-    info "--purge also removes: ${data_dirs[*]} (history, alert memory, settings, GeoIP files),"
-    info "                      dist/netscope, build/ and the 'netscope-build' Docker image."
-  else
-    info "Kept: your history and settings (${data_dirs[*]}). Add --purge to remove them too."
-  fi
-  confirm "Continue?" || exit 0
-
+ours() { [[ -e "$1" ]] && grep 'written by install.sh' "$1" >/dev/null; }
+remove_installed() {  # remove_installed KEEP_GROUP
   # only delete the install directory if it really is a netscope install (guards a bad --prefix)
   if [[ -f "$PREFIX/netscope" && -d "$PREFIX/_internal" ]]; then
     as_root rm -rf -- "$PREFIX"
@@ -122,19 +119,58 @@ if [[ $UNINSTALL == 1 ]]; then
     as_root rm -f -- "$DESKTOP_FILE"
     command -v update-desktop-database >/dev/null && as_root update-desktop-database -q "$(dirname "$DESKTOP_FILE")" || true
   fi
-  if getent group "$GROUP" >/dev/null; then
+  if [[ $1 == 0 ]] && getent group "$GROUP" >/dev/null; then
     as_root groupdel "$GROUP" || warn "Could not remove group '$GROUP'; remove it with: sudo groupdel $GROUP"
   fi
-
-  if [[ $PURGE == 1 ]]; then
-    run rm -rf -- "${data_dirs[@]}" "$REPO_DIR/dist/netscope" "$REPO_DIR/build"
-    if command -v docker >/dev/null && docker image inspect netscope-build >/dev/null 2>&1; then
-      run docker image rm netscope-build
-    fi
+}
+remove_build_files() {
+  run rm -rf -- "$REPO_DIR/dist/netscope" "$REPO_DIR/build"
+  if command -v docker >/dev/null && docker image inspect netscope-build >/dev/null 2>&1; then
+    run docker image rm netscope-build
   fi
+}
+remove_user_data() { run rm -rf -- "${DATA_DIRS[@]}"; }
+
+if [[ $UNINSTALL == 0 ]]; then  # never install over, or wipe, a directory that is not ours
+  if [[ -e "$PREFIX" && ! ( -f "$PREFIX/netscope" && -d "$PREFIX/_internal" ) ]] \
+       && [[ -n "$(ls -A "$PREFIX" 2>/dev/null)" ]]; then
+    die "$PREFIX exists, is not empty and is not a netscope install. Choose another --prefix."
+  fi
+fi
+
+# ---------------------------------------------------------------------------------------------
+if [[ $UNINSTALL == 1 ]]; then
+  bold "Uninstalling netscope"
+  info "Removes: $PREFIX, the netscope and netscope-gui commands, the menu entry, the '$GROUP' group."
+  if [[ $PURGE == 1 ]]; then
+    info "--purge also removes: ${DATA_DIRS[*]} (history, alert memory, settings, GeoIP files),"
+    info "                      dist/netscope, build/ and the 'netscope-build' Docker image."
+  else
+    info "Kept: your history and settings (${DATA_DIRS[*]}). Add --purge to remove them too."
+  fi
+  confirm "Continue?" || exit 0
+  remove_installed 0
+  if [[ $PURGE == 1 ]]; then remove_build_files; remove_user_data; fi
   info "netscope is uninstalled."
-  [[ $PURGE == 1 ]] || info "Your history and settings are still in ${data_dirs[*]}."
+  [[ $PURGE == 1 ]] || info "Your history and settings are still in ${DATA_DIRS[*]}."
   exit 0
+fi
+
+if [[ $CLEAN == 1 ]]; then
+  bold "0/6 Clean install: removing the previous install and build"
+  info "Removes: $PREFIX, the commands, the menu entry, dist/netscope, build/, the 'netscope-build' Docker image."
+  info "Then rebuilds from scratch (no cached layers or packages). The '$GROUP' group and its members are kept."
+  if [[ $PURGE == 1 ]]; then
+    info "--purge also removes: ${DATA_DIRS[*]} (history, alert memory, settings, GeoIP files)."
+  else
+    info "Kept: your history and settings (${DATA_DIRS[*]}). Add --purge to start with none."
+  fi
+  confirm "Continue (needs sudo)?" || exit 0
+  remove_installed 1
+  remove_build_files
+  [[ $PURGE == 1 ]] && remove_user_data
+  REBUILD=1
+  ASSUME_YES=1  # already confirmed
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -158,7 +194,8 @@ command -v setcap >/dev/null || die "'setcap' is missing (package libcap / libca
 bold "2/6 Building the desktop app"
 build_with_docker() {
   info "Building in Docker (Debian bookworm, pinned versions; takes a few minutes the first time)…"
-  run docker build -f packaging/Dockerfile.linux -t netscope-build .
+  local nocache=(); [[ $CLEAN == 1 ]] && nocache=(--no-cache)
+  run docker build "${nocache[@]}" -f packaging/Dockerfile.linux -t netscope-build .
   if [[ $DRY_RUN == 1 ]]; then return; fi
   local cid
   cid=$(docker create netscope-build)
@@ -175,7 +212,7 @@ build_with_python() {
   [[ -n "$py" ]] || die "Building needs Docker, or Python 3.10-3.13 (the pinned PySide6 has no wheels for newer Python). Install one of them, then re-run."
   info "Building with $py…"
   run "$py" -m venv "$REPO_DIR/build/venv"
-  run "$REPO_DIR/build/venv/bin/pip" install -q ".[gui,geoip]" -r packaging/requirements-build.txt
+  run "$REPO_DIR/build/venv/bin/pip" install -q --no-cache-dir ".[gui,geoip]" -r packaging/requirements-build.txt
   run env PATH="$REPO_DIR/build/venv/bin:$PATH" bash packaging/build.sh
 }
 if [[ -x "$BUILD_DIR/netscope" && $REBUILD == 0 ]] \
