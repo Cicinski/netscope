@@ -201,6 +201,13 @@ command -v setcap >/dev/null || die "'setcap' is missing (package libcap / libca
 
 # ---------------------------------------------------------------------------------------------
 bold "2/6 Building the desktop app"
+# An earlier 'sudo ./install.sh' (before it switched back to the user) left root-owned build output.
+for d in "$REPO_DIR/dist" "$REPO_DIR/build"; do
+  if [[ -e "$d" ]] && [[ -n "$(find "$d" ! -user "$(id -u)" -print -quit 2>/dev/null)" ]]; then
+    info "${d#"$REPO_DIR"/}/ has files owned by another user (from an earlier sudo run); taking them back."
+    as_root chown -R "$(id -u):$(id -g)" -- "$d"
+  fi
+done
 build_with_docker() {
   info "Building in Docker (Debian bookworm, pinned versions; takes a few minutes the first time)…"
   local nocache=(); [[ $CLEAN == 1 ]] && nocache=(--no-cache)
