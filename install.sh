@@ -3,7 +3,7 @@
 #
 #   ./install.sh              build (if needed) and install to /opt/netscope, with capture rights
 #   ./install.sh --dry-run    show what would be done, change nothing
-#   ./install.sh --uninstall  remove netscope (your history in ~/.local/share/netscope is kept)
+#   ./install.sh --uninstall  remove netscope (or ./uninstall.sh; add --purge to remove your data too)
 #
 # What it does:
 #   1. installs libpcap with your package manager if it is missing
@@ -31,6 +31,7 @@ UNINSTALL=0
 ALL_PROCESSES=0
 REBUILD=0
 ASSUME_YES=0
+PURGE=0
 
 usage() {
   cat <<EOF
@@ -44,6 +45,7 @@ Usage: ./install.sh [options]
   -y, --yes         don't ask for confirmation
   --dry-run         print the commands instead of running them
   --uninstall       remove netscope (keeps your history and settings)
+  --purge           with --uninstall: also remove history, settings, build files, Docker image
   -h, --help        this help
 EOF
 }
@@ -56,6 +58,7 @@ while [[ $# -gt 0 ]]; do
     -y|--yes) ASSUME_YES=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --uninstall) UNINSTALL=1 ;;
+    --purge) PURGE=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -92,15 +95,45 @@ TARGET_USER=${SUDO_USER:-$USER}
 
 # ---------------------------------------------------------------------------------------------
 if [[ $UNINSTALL == 1 ]]; then
+  user_home=$(getent passwd "$TARGET_USER" | cut -d: -f6)
+  data_dirs=("$user_home/.local/share/netscope" "$user_home/.config/netscope")
+  ours() { [[ -e "$1" ]] && grep 'written by install.sh' "$1" >/dev/null; }
+
   bold "Uninstalling netscope"
-  confirm "Remove $PREFIX, the netscope and netscope-gui commands and the menu entry?" || exit 0
-  as_root rm -rf -- "$PREFIX"
-  as_root rm -f -- "$BIN_LINK" "$DESKTOP_FILE"
-  if [[ -e "$CLI_LINK" ]] && grep 'written by install.sh' "$CLI_LINK" >/dev/null; then as_root rm -f -- "$CLI_LINK"; fi
+  info "Removes: $PREFIX, the netscope and netscope-gui commands, the menu entry, the '$GROUP' group."
+  if [[ $PURGE == 1 ]]; then
+    info "--purge also removes: ${data_dirs[*]} (history, alert memory, settings, GeoIP files),"
+    info "                      dist/netscope, build/ and the 'netscope-build' Docker image."
+  else
+    info "Kept: your history and settings (${data_dirs[*]}). Add --purge to remove them too."
+  fi
+  confirm "Continue?" || exit 0
+
+  # only delete the install directory if it really is a netscope install (guards a bad --prefix)
+  if [[ -f "$PREFIX/netscope" && -d "$PREFIX/_internal" ]]; then
+    as_root rm -rf -- "$PREFIX"
+  elif [[ -e "$PREFIX" ]]; then
+    warn "$PREFIX does not look like a netscope install; not removing it."
+  fi
+  for f in "$BIN_LINK" "$CLI_LINK"; do
+    if ours "$f"; then as_root rm -f -- "$f"; elif [[ -e "$f" ]]; then warn "$f was not written by this installer; kept."; fi
+  done
+  if [[ -e "$DESKTOP_FILE" ]]; then
+    as_root rm -f -- "$DESKTOP_FILE"
+    command -v update-desktop-database >/dev/null && as_root update-desktop-database -q "$(dirname "$DESKTOP_FILE")" || true
+  fi
   if getent group "$GROUP" >/dev/null; then
     as_root groupdel "$GROUP" || warn "Could not remove group '$GROUP'; remove it with: sudo groupdel $GROUP"
   fi
-  info "Done. Your history and settings are still in ~/.local/share/netscope and ~/.config/netscope."
+
+  if [[ $PURGE == 1 ]]; then
+    run rm -rf -- "${data_dirs[@]}" "$REPO_DIR/dist/netscope" "$REPO_DIR/build"
+    if command -v docker >/dev/null && docker image inspect netscope-build >/dev/null 2>&1; then
+      run docker image rm netscope-build
+    fi
+  fi
+  info "netscope is uninstalled."
+  [[ $PURGE == 1 ]] || info "Your history and settings are still in ${data_dirs[*]}."
   exit 0
 fi
 
