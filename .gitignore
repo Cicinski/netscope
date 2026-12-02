@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+# captures and history contain who-talked-to-whom metadata: never commit them
+*.pcap
+*.pcapng
+*.sqlite3
+*.mmdb
+/*.spec

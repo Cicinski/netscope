@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "netscope"
+version = "0.1.0"
+description = "Task Manager for the network: which process talks to which IP, on which port, and how much. Local, no cloud, no telemetry."
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.10"
+authors = [{ name = "Grecu Cosmin" }]
+keywords = ["network", "monitor", "pcap", "npcap", "firewall", "process", "bandwidth", "desktop"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: System :: Networking :: Monitoring",
+  "Environment :: X11 Applications :: Qt",
+  "Environment :: Win32 (MS Windows)",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: Microsoft :: Windows",
+]
+dependencies = ["psutil>=5.9"]
+
+[project.optional-dependencies]
+gui = ["PySide6-Essentials>=6.8,<7", "pyqtgraph>=0.13.7", "numpy>=1.24"]
+geoip = ["maxminddb>=2.5"]
+test = ["pytest>=8", "pytest-qt>=4.4", "PySide6-Essentials>=6.8,<7", "pyqtgraph>=0.13.7", "numpy>=1.24", "maxminddb>=2.5"]
+
+[project.scripts]
+netscope = "netscope.cli:main"
+
+[project.gui-scripts]
+netscope-gui = "netscope.gui.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
