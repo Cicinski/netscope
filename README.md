@@ -8,12 +8,12 @@
 
 | Tab | |
 |---|---|
-| **Processes** | One row per process: live download / upload rate, totals since start, connection and listening-port counts. Expand a row to see its connections. Sortable columns. |
-| **Connections** | Protocol, local and remote address:port, state (`ESTABLISHED`, `LISTEN`, …), owning process and PID, bytes and rates in each direction, detected protocol (TLS, HTTP, SSH, DNS, or a port-based guess), host name, country and network owner. |
+| **Processes** | One row per process: live download / upload rate, totals since start, connection and listening-port counts. Expand a row to see its connections, optionally grouped by site, host, remote IP, port or app (a browser's 80 connections become a dozen sites). Sortable columns. |
+| **Connections** | Flat, or grouped by site, process, host, remote IP, port, app, country or network (group rows show combined rates). Protocol, local and remote address:port, state (`ESTABLISHED`, `LISTEN`, …), owning process and PID, bytes and rates in each direction, detected protocol (TLS, HTTP, SSH, DNS, or a port-based guess), host name, country and network owner. |
 | **Listening ports** | What this machine exposes and which process owns it. Each port is labelled *all interfaces* (reachable from the network unless a firewall blocks it), *loopback only*, or *this address*. |
-| **Performance** | Rolling 5-minute graphs of total throughput, plus a graph of the current selection: a process, a connection, a remote IP or a remote port. |
+| **Performance** | Rolling 5-minute graphs: total throughput, the current selection, and graphs you keep. Select several rows (Ctrl/Shift+click) to compare them in one graph, one line per item, or add them up into one total. Right-click rows to graph them together, one graph each, or add them to an existing graph. Groups can be graphed too. |
 | **History** | Local SQLite history (7 days by default): throughput over time, top processes and top remote hosts for a time range, export to CSV / JSON. |
-| **Alerts** | Alerts when a process contacts a host it has never contacted before, when a new port starts listening, or when traffic stays above a threshold. Shown in the list and as a desktop notification. |
+| **Alerts** | Alerts when a process contacts a site it has never contacted before, when a new port starts listening, or when traffic stays above a threshold. Each rule chooses whether it also raises a desktop notification (new sites don't, by default: browsers open them constantly). Notifications are batched, at most one every 30 s, and processes can be muted. |
 
 Plus a filter box (process, IP, port, host, protocol), a loopback toggle, *Export view* (CSV / JSON) on every tab, and *End process* (with confirmation) from any row's context menu.
 

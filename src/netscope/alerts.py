@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import ipaddress
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, fields
 
 from .engine import Snapshot
+from .grouping import site_of
 
 
 @dataclass
@@ -17,6 +18,7 @@ class Alert:
     process: str
     pid: int | None
     message: str
+    notify: bool = False   # also show a desktop notification
 
 
 @dataclass
@@ -26,14 +28,32 @@ class AlertRules:
     threshold_mbps: float = 0.0       # 0 = off; megabytes per second, upload + download
     threshold_seconds: int = 10
     learning_seconds: int = 300       # on a fresh database: learn what is normal before alerting
+    # desktop notifications per rule. New hosts are frequent (a browser opens many), so they only
+    # go to the Alerts list by default.
+    notify_new_peer: bool = False
+    notify_new_listener: bool = True
+    notify_threshold: bool = True
+    muted: list = field(default_factory=list)   # process names that never raise alerts
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> "AlertRules":
-        known = cls.__dataclass_fields__
-        return cls(**{k: type(getattr(cls, k))(v) for k, v in d.items() if k in known})
+        out = cls()
+        for f in fields(cls):
+            if f.name not in d:
+                continue
+            v, default = d[f.name], getattr(out, f.name)
+            if isinstance(default, list):
+                if isinstance(v, list):
+                    setattr(out, f.name, [str(x) for x in v])
+                continue
+            try:
+                setattr(out, f.name, type(default)(v))
+            except (TypeError, ValueError):
+                pass   # a bad saved value keeps the default
+        return out
 
 
 class _MemoryStore:
@@ -73,22 +93,28 @@ class AlertEngine:
         alerts: list[Alert] = []
         quiet = snap.ts < self.learn_until
         r = self.rules
+        muted = set(r.muted)
         if r.new_peer:
             for c in snap.conns:
                 if c.loopback or not c.rip or _is_group(c.rip) or not (c.rx or c.tx or c.state == "ESTABLISHED"):
                     continue
-                peer = c.host if c.host_src in ("sni", "http", "dns") else c.rip
-                if self.store.remember_peer(c.process, peer, snap.ts) and not quiet:
-                    where = f"{peer} ({c.rip})" if peer != c.rip else c.rip
+                # one "new host" per site: a browser reaching a.example.com and b.example.com is
+                # one new contact, not two
+                peer = site_of(c.host) if c.host else c.rip
+                if self.store.remember_peer(c.process, peer, snap.ts) and not quiet and c.process not in muted:
+                    where = f"{c.host} ({c.rip})" if c.host else c.rip
                     alerts.append(Alert(snap.ts, "new-peer", c.process, c.pid,
-                                        f"{c.process} contacted {where} on {c.proto}/{c.rport} for the first time"))
+                                        f"{c.process} contacted {where} on {c.proto}/{c.rport} for the first time",
+                                        r.notify_new_peer))
         if r.new_listener:
             for lst in snap.listening:
                 if lst.proto == "udp" and (lst.lport >= 32768 or lst.exposure == "loopback only"):
                     continue  # ephemeral client UDP sockets (QUIC, WebRTC) are not services
-                if self.store.remember_listener(lst.process, lst.proto, lst.lport, snap.ts) and not quiet:
+                if self.store.remember_listener(lst.process, lst.proto, lst.lport, snap.ts) and not quiet \
+                        and lst.process not in muted:
                     alerts.append(Alert(snap.ts, "new-listener", lst.process, lst.pid,
-                                        f"{lst.process} is listening on {lst.proto}/{lst.lport} ({lst.exposure})"))
+                                        f"{lst.process} is listening on {lst.proto}/{lst.lport} ({lst.exposure})",
+                                        r.notify_new_listener))
         if r.threshold_mbps > 0:
             limit = r.threshold_mbps * 1_000_000
             rates = {("total", None): ("All traffic", None, snap.rx_rate + snap.tx_rate)}
@@ -102,9 +128,10 @@ class AlertEngine:
                     continue
                 n = self._over.get(key, 0) + 1
                 self._over[key] = n
-                if n == r.threshold_seconds:  # fire once per episode
+                if n == r.threshold_seconds and name not in muted:  # fire once per episode
                     alerts.append(Alert(snap.ts, "threshold", name, pid,
-                                        f"{name} above {r.threshold_mbps:g} MB/s for {r.threshold_seconds} s"))
+                                        f"{name} above {r.threshold_mbps:g} MB/s for {r.threshold_seconds} s",
+                                        r.notify_threshold))
         if hasattr(self.store, "db"):
             self.store.db.commit()
         return alerts

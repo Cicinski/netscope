@@ -19,6 +19,9 @@
 # (plugin paths) at start-up. Restricting it to a group you choose (as Wireshark does with dumpcap)
 # means other local accounts cannot borrow those privileges.
 set -euo pipefail
+# ldconfig, setcap and getcap live in /sbin or /usr/sbin on Debian/Ubuntu, which is not on an
+# ordinary user's PATH there
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 
 PREFIX=/opt/netscope
 GROUP=netscope
@@ -114,7 +117,19 @@ DATA_DIRS=("$USER_HOME/.local/share/netscope" "$USER_HOME/.config/netscope")
 [[ $CLEAN == 1 && $UNINSTALL == 1 ]] && die "--clean and --uninstall cannot be combined."
 
 ours() { [[ -e "$1" ]] && grep 'written by install.sh' "$1" >/dev/null; }
+running_pids() { pgrep -f -- "^$PREFIX/netscope( |$)" || true; }
+stop_running() {  # a deleted executable keeps running from memory: stop it so nothing old is left
+  local pids
+  pids=$(running_pids)
+  [[ -n "$pids" ]] || return 0
+  info "Stopping the running netscope (PID $(echo $pids))."
+  as_root kill $pids 2>/dev/null || true
+  [[ $DRY_RUN == 1 ]] && return 0
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -z "$(running_pids)" ]] && return 0; sleep 0.3; done
+  as_root kill -9 $(running_pids) 2>/dev/null || true
+}
 remove_installed() {  # remove_installed KEEP_GROUP
+  stop_running
   # only delete the install directory if it really is a netscope install (guards a bad --prefix)
   if [[ -f "$PREFIX/netscope" && -d "$PREFIX/_internal" ]]; then
     as_root rm -rf -- "$PREFIX"
@@ -150,13 +165,14 @@ fi
 # ---------------------------------------------------------------------------------------------
 if [[ $UNINSTALL == 1 ]]; then
   bold "Uninstalling netscope"
-  info "Removes: $PREFIX, the netscope and netscope-gui commands, the menu entry, the '$GROUP' group."
+  info "Removes: $PREFIX, the netscope and netscope-gui commands, the menu entries, the '$GROUP' group."
   if [[ $PURGE == 1 ]]; then
     info "--purge also removes: ${DATA_DIRS[*]} (history, alert memory, settings, GeoIP files),"
     info "                      dist/netscope, build/ and the 'netscope-build' Docker image."
   else
     info "Kept: your history and settings (${DATA_DIRS[*]}). Add --purge to remove them too."
   fi
+  [[ -n "$(running_pids)" ]] && info "netscope is running; it will be closed."
   confirm "Continue?" || exit 0
   remove_installed 0
   if [[ $PURGE == 1 ]]; then remove_build_files; remove_user_data; fi
@@ -169,6 +185,7 @@ if [[ $CLEAN == 1 ]]; then
   bold "0/6 Clean install: removing the previous install and build"
   info "Removes: $PREFIX, the commands, the menu entry, dist/netscope, build/, the 'netscope-build' Docker image."
   info "Then rebuilds from scratch (no cached layers or packages). The '$GROUP' group and its members are kept."
+  [[ -n "$(running_pids)" ]] && info "netscope is running; it will be closed."
   if [[ $PURGE == 1 ]]; then
     info "--purge also removes: ${DATA_DIRS[*]} (history, alert memory, settings, GeoIP files)."
   else
@@ -248,6 +265,8 @@ fi
 
 # ---------------------------------------------------------------------------------------------
 bold "3/6 Installing to $PREFIX"
+WAS_RUNNING=0
+[[ -n "$(running_pids)" ]] && WAS_RUNNING=1
 caps="$CAPS"
 [[ $ALL_PROCESSES == 1 ]] && caps="$CAPS,$EXTRA_CAPS"
 info "netscope will get these capabilities: $caps"
@@ -357,4 +376,7 @@ info "Start it from your application menu ('netscope'), or run: netscope-gui"
 info "Command line: 'netscope (terminal)' in the menu, or run: netscope --watch"
 [[ $ALL_PROCESSES == 1 ]] || info "Other users' sockets show as (unattributed). To see them: ./install.sh --all-processes"
 info "Optional: put GeoLite2 / DB-IP Lite .mmdb files in ~/.local/share/netscope/ for country and network owner."
-info "Remove with: ./install.sh --uninstall"
+info "Remove with: ./uninstall.sh"
+if [[ $WAS_RUNNING == 1 ]]; then
+  warn "netscope was running during the install: close it and start it again to use the new version."
+fi

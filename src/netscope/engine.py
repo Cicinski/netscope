@@ -8,6 +8,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
+from typing import Callable
 from dataclasses import dataclass, field
 
 from . import packets as pk
@@ -137,6 +138,7 @@ class Engine:
         self.capturing = False
         self.series: dict[tuple, deque] = {}
         self._series_idle: dict[tuple, int] = {}
+        self.tracked: dict[tuple, Callable[[ConnRow], bool]] = {}   # group series, see track()
         self._last_tick: float | None = None
 
     # ------------------------------------------------------------------ inputs
@@ -343,14 +345,21 @@ class Engine:
                 acc = points.setdefault(key, [0.0, 0.0])
                 acc[0] += c.rx_rate
                 acc[1] += c.tx_rate
+        for key, pred in self.tracked.items():
+            acc = points.setdefault(key, [0.0, 0.0])
+            for c in snap.conns:
+                if not c.loopback and pred(c):
+                    acc[0] += c.rx_rate
+                    acc[1] += c.tx_rate
         for key in set(self.series) | set(points):
             rx, tx = points.get(key, (0.0, 0.0))
             if key not in self.series:
-                if not (rx or tx):
+                if not (rx or tx or key in self.tracked):
                     continue
                 self.series[key] = deque(maxlen=self.series_len)
             self.series[key].append((snap.ts, rx, tx))
-            idle = 0 if (rx or tx or key == ("total", None)) else self._series_idle.get(key, 0) + 1
+            keep = rx or tx or key == ("total", None) or key in self.tracked
+            idle = 0 if keep else self._series_idle.get(key, 0) + 1
             if idle >= self.series_len:
                 del self.series[key]
                 self._series_idle.pop(key, None)
@@ -359,3 +368,23 @@ class Engine:
 
     def series_for(self, kind: str, key) -> list[tuple[float, float, float]]:
         return list(self.series.get((kind, key), ()))
+
+    def track(self, key: tuple, predicate: Callable[[ConnRow], bool], members=()) -> None:
+        """Keep a series for every connection matching `predicate` (a group graph). The series is
+        back-filled from the current members' own flow series, so the graph has a past."""
+        if key in self.tracked:
+            return
+        self.tracked[key] = predicate
+        if key in self.series:
+            return
+        acc: dict[float, list[float]] = {}
+        for fk in members:
+            for ts, rx, tx in self.series.get(("flow", fk), ()):
+                a = acc.setdefault(ts, [0.0, 0.0])
+                a[0] += rx
+                a[1] += tx
+        if acc:
+            self.series[key] = deque(((ts, rx, tx) for ts, (rx, tx) in sorted(acc.items())), maxlen=self.series_len)
+
+    def untrack(self, key: tuple) -> None:
+        self.tracked.pop(key, None)

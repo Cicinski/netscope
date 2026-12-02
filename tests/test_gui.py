@@ -93,11 +93,107 @@ def test_connections_and_listening_tabs(window):
 def test_selection_drives_performance_graph(window):
     window.tabs.setCurrentIndex(1)
     window.conn_view.selectRow(0)
+    assert window.sel_panel.targets and window.keep_button.isEnabled()
     assert window.focus[0] == "flow"
     assert window.focus_combo.count() == 4
     window.tabs.setCurrentIndex(3)
     xs, ys = window.total_down.getData()
     assert len(xs) >= 1 and max(ys) > 0
+
+
+def _group_index(combo, text):
+    return next(i for i in range(combo.count()) if combo.itemText(i) == text)
+
+
+def test_processes_grouped_by_site(window):
+    window.proc_group.setCurrentIndex(_group_index(window.proc_group, "Site"))
+    tree = window.proc_tree
+    browser = next(tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
+                   if tree.topLevelItem(i).text(0) == "browser")
+    groups = {browser.child(i).text(0): browser.child(i) for i in range(browser.childCount())}
+    assert set(groups) == {"example.com  (1)", "example.net  (1)"}
+    g = groups["example.net  (1)"]
+    assert g.data(0, ROW_ROLE)[0] == "group" and g.text(2).endswith("/s")
+    assert "cdn.example.net" in g.child(0).text(0)
+    window.refresh()   # refresh keeps the same group items
+    assert browser.childCount() == 2
+
+
+def test_connections_grouped_tree_and_export(window, tmp_path, monkeypatch):
+    window.tabs.setCurrentIndex(1)
+    window.conn_group.setCurrentIndex(_group_index(window.conn_group, "App"))
+    assert window.conn_stack.currentWidget() is window.conn_tree
+    tree = window.conn_tree
+    assert tree.topLevelItemCount() == 1                  # both connections are HTTPS
+    top = tree.topLevelItem(0)
+    assert top.childCount() == 2 and top.text(0).endswith("(2)")
+    window.filter_edit.setText("cdn.example")
+    assert tree.topLevelItem(0).childCount() == 1
+    out = tmp_path / "grouped.csv"
+    monkeypatch.setattr("netscope.gui.window.QFileDialog.getSaveFileName", lambda *a, **k: (str(out), ""))
+    window.export_view()
+    rows = list(csv.DictReader(out.open()))
+    assert rows and "Group (App)" in rows[0]
+    window.conn_group.setCurrentIndex(0)
+    assert window.conn_stack.currentWidget() is window.conn_view
+
+
+def test_multi_select_graphs(window):
+    window.tabs.setCurrentIndex(1)
+    view = window.conn_view
+    view.selectAll()
+    assert window.focus == ("multi", 2)
+    assert len(window.sel_panel.targets) == 2
+    assert window.focus_combo.itemText(0) == "2 selected items"
+    targets = list(window.sel_panel.targets)
+    together = window.new_graph(targets)
+    window.graph_each(targets)
+    assert len(window.pinned) == 3 and len(together.targets) == 2
+    window.add_to_graph(window.pinned[1], [targets[1]])
+    assert len(window.pinned[1].targets) == 2
+    together.total_box.setChecked(True)                     # one total line
+    window.update_graphs()
+    xs, ys = together._curves[0][1].getData()
+    assert len(together._curves) == 1 and max(ys) > 0
+    window._close_graph(together)
+    assert len(window.pinned) == 2
+
+
+def test_group_graph_is_tracked_and_released(window):
+    window.tabs.setCurrentIndex(1)
+    window.conn_group.setCurrentIndex(_group_index(window.conn_group, "Site"))
+    item = window.conn_tree.topLevelItem(0)
+    target = item.data(0, ROW_ROLE)[1]
+    panel = window.new_graph([target])
+    assert target.key in window.engine.tracked
+    window.refresh()
+    window.update_graphs()
+    assert len(panel._curves[0][1].getData()[0]) >= 1
+    window._close_graph(panel)
+    assert target.key not in window.engine.tracked
+
+
+def test_notifications_are_batched_and_muting(window, monkeypatch):
+    from netscope.alerts import Alert
+    shown = []
+
+    class Tray:
+        def isVisible(self): return True
+        def show(self): pass
+        def showMessage(self, title, text, *a): shown.append((title, text))
+
+    window.tray = Tray()
+    window._note_timer.stop()
+    for i in range(5):
+        window.add_alert(Alert(time.time(), "new-listener", "svc", 1, f"svc is listening on tcp/{9000 + i}", True))
+    window.add_alert(Alert(time.time(), "new-peer", "browser", 1, "browser contacted x", False))
+    assert len(shown) == 1                                   # first one at once, the rest wait
+    window._flush_notifications()
+    assert len(shown) == 2 and shown[1][0] == "netscope: 4 alerts" and "1 more" in shown[1][1]
+    window.mute("browser")
+    assert "browser" in window.alerts.rules.muted and "browser" in window.muted_label.text()
+    window._unmute_all()
+    assert window.alerts.rules.muted == []
 
 
 def test_alerts_tab_lists_new_peers_and_listeners(window):
@@ -143,3 +239,18 @@ def test_screenshot(window, tmp_path, request):
         window.tabs.setCurrentIndex(i)
         window.refresh()
         window.grab().save(f"{shot}/tab{i}.png")
+    # grouped views and several graphs
+    window.tabs.setCurrentIndex(0)
+    window.proc_group.setCurrentIndex(_group_index(window.proc_group, "Site"))
+    window.proc_tree.expandAll()
+    window.grab().save(f"{shot}/processes-grouped.png")
+    window.tabs.setCurrentIndex(1)
+    window.conn_group.setCurrentIndex(_group_index(window.conn_group, "Site"))
+    window.conn_tree.expandAll()
+    window.grab().save(f"{shot}/connections-grouped.png")
+    window.conn_group.setCurrentIndex(0)
+    window.conn_view.selectAll()
+    window.new_graph(list(window.sel_panel.targets)).total_box.setChecked(True)
+    window.tabs.setCurrentIndex(3)
+    window.update_graphs()
+    window.grab().save(f"{shot}/graphs.png")
