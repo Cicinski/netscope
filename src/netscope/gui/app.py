@@ -33,6 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("netscope")
     app.setOrganizationName("netscope")
+    app.setDesktopFileName("netscope")  # Wayland: match the window to netscope.desktop (taskbar icon)
+    app.setWindowIcon(app_icon())
 
     enricher = Enricher(reverse_dns=not args.no_dns and not args.smoke_test)
     engine = Engine(enricher=enricher)
@@ -60,6 +62,32 @@ def main(argv: list[str] | None = None) -> int:
     if history:
         history.close()
     return rc
+
+
+def app_icon():
+    """The theme's network icon, or a drawn one (download/upload arrows) where the theme has none."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+
+    icon = QIcon.fromTheme("network-wired")
+    if not icon.isNull():
+        return icon
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor("#1f1b2e"))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(2, 2, 60, 60, 14, 14)
+    for x, color, down in ((22, "#8b5cf6", True), (42, "#f59e0b", False)):
+        p.setPen(QPen(QColor(color), 6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        top, bottom = 14, 50
+        p.drawLine(x, top, x, bottom)
+        tip = bottom if down else top
+        back = tip - 10 if down else tip + 10
+        p.drawPolyline([QPointF(x - 8, back), QPointF(x, tip), QPointF(x + 8, back)])
+    p.end()
+    return QIcon(pm)
 
 
 def check_capture() -> int:

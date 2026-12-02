@@ -24,6 +24,7 @@ GROUP=netscope
 BIN_LINK=/usr/local/bin/netscope-gui
 CLI_LINK=/usr/local/bin/netscope
 DESKTOP_FILE=/usr/share/applications/netscope.desktop
+DESKTOP_CLI_FILE=/usr/share/applications/netscope-terminal.desktop
 CAPS="cap_net_raw,cap_net_admin"
 EXTRA_CAPS="cap_sys_ptrace,cap_dac_read_search"
 
@@ -115,8 +116,8 @@ remove_installed() {  # remove_installed KEEP_GROUP
   for f in "$BIN_LINK" "$CLI_LINK"; do
     if ours "$f"; then as_root rm -f -- "$f"; elif [[ -e "$f" ]]; then warn "$f was not written by this installer; kept."; fi
   done
-  if [[ -e "$DESKTOP_FILE" ]]; then
-    as_root rm -f -- "$DESKTOP_FILE"
+  if [[ -e "$DESKTOP_FILE" || -e "$DESKTOP_CLI_FILE" ]]; then
+    as_root rm -f -- "$DESKTOP_FILE" "$DESKTOP_CLI_FILE"
     command -v update-desktop-database >/dev/null && as_root update-desktop-database -q "$(dirname "$DESKTOP_FILE")" || true
   fi
   if [[ $1 == 0 ]] && getent group "$GROUP" >/dev/null; then
@@ -273,7 +274,8 @@ in_list() { tr ", " "\n\n" | grep -x "$1" >/dev/null; }
 if id -nG | in_list @GROUP@; then exec "$BIN" "${args[@]}"; fi
 if getent group @GROUP@ | cut -d: -f4 | in_list "$(id -un)"; then
   # in the group, but this login session started before you were added
-  cmd="exec $BIN$(printf " %q" "${args[@]}")"
+  cmd="exec $BIN"
+  if [[ ${#args[@]} -gt 0 ]]; then cmd+=$(printf " %q" "${args[@]}"); fi
   if command -v sg >/dev/null; then exec sg @GROUP@ -c "$cmd"; fi
   # newgrp runs your login shell and reads the command from stdin (works for bash, zsh, fish)
   NETSCOPE_LAUNCH=$cmd exec newgrp @GROUP@ <<<"exec bash -c \"\$NETSCOPE_LAUNCH\""
@@ -295,7 +297,8 @@ write_launcher() {  # write_launcher PATH MODE
 write_launcher "$BIN_LINK" ""
 write_launcher "$CLI_LINK" "cli"
 info "Commands: netscope-gui (desktop app), netscope (command line)"
-desktop="[Desktop Entry]
+# Two menu entries: the desktop app (default), and the live command-line view in a terminal.
+desktop_gui="[Desktop Entry]
 Type=Application
 Name=netscope
 GenericName=Network Monitor
@@ -303,15 +306,27 @@ Comment=Which process talks to which IP, on which port, and how much
 Exec=$BIN_LINK
 Icon=network-wired
 Terminal=false
-Categories=Network;System;Monitor;
+Categories=System;Monitor;
 Keywords=network;bandwidth;connections;ports;firewall;pcap;"
+desktop_cli="[Desktop Entry]
+Type=Application
+Name=netscope (terminal)
+GenericName=Network Monitor (command line)
+Comment=Live per-process network view in a terminal, refreshed every 2 seconds
+Exec=$CLI_LINK --watch
+Icon=utilities-terminal
+Terminal=true
+Categories=System;Monitor;ConsoleOnly;
+Keywords=network;bandwidth;connections;ports;cli;top;"
 if [[ $DRY_RUN == 1 ]]; then
-  printf '  [dry-run] write %s\n' "$DESKTOP_FILE"
+  printf '  [dry-run] write %s\n' "$DESKTOP_FILE" "$DESKTOP_CLI_FILE"
 else
   as_root mkdir -p -- "$(dirname "$DESKTOP_FILE")"
-  printf '%s\n' "$desktop" | as_root tee "$DESKTOP_FILE" >/dev/null
-  command -v update-desktop-database >/dev/null && as_root update-desktop-database -q /usr/share/applications || true
+  printf '%s\n' "$desktop_gui" | as_root tee "$DESKTOP_FILE" >/dev/null
+  printf '%s\n' "$desktop_cli" | as_root tee "$DESKTOP_CLI_FILE" >/dev/null
+  command -v update-desktop-database >/dev/null && as_root update-desktop-database -q "$(dirname "$DESKTOP_FILE")" || true
 fi
+info "Menu: 'netscope' (desktop app) and 'netscope (terminal)' (live command-line view)"
 
 echo
 bold "Checking packet capture as $TARGET_USER…"
@@ -323,7 +338,8 @@ fi
 
 echo
 bold "netscope is installed."
-info "Start it from your application menu, or run: netscope-gui"
+info "Start it from your application menu ('netscope'), or run: netscope-gui"
+info "Command line: 'netscope (terminal)' in the menu, or run: netscope --watch"
 [[ $ALL_PROCESSES == 1 ]] || info "Other users' sockets show as (unattributed). To see them: ./install.sh --all-processes"
 info "Optional: put GeoLite2 / DB-IP Lite .mmdb files in ~/.local/share/netscope/ for country and network owner."
 info "Remove with: ./install.sh --uninstall"

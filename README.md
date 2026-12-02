@@ -57,7 +57,7 @@ Only set capabilities on a copy that ordinary users cannot modify (owned by root
 ./uninstall.sh --purge    # also remove history, settings, GeoIP files, build output, Docker image
 ```
 
-The script builds the app in Docker (or with a local Python 3.10–3.13), installs it owned by root, and gives it the `cap_net_raw,cap_net_admin` capabilities, so it runs **without sudo**. Only members of a new `netscope` group can run it, and the script adds you to that group. It adds two commands, `netscope-gui` (desktop app, also in your application menu) and `netscope` (CLI). Both work straight away, without logging out: until your next login they start netscope with the group through `sg`, or `newgrp` on distributions without `sg`, such as Arch. Add `--all-processes` to also see which process owns other users' sockets.
+The script builds the app in Docker (or with a local Python 3.10–3.13), installs it owned by root, and gives it the `cap_net_raw,cap_net_admin` capabilities, so it runs **without sudo**. Only members of a new `netscope` group can run it, and the script adds you to that group. It adds two menu entries, **netscope** (the desktop app) and **netscope (terminal)** (a live command-line view), and two commands, `netscope-gui` and `netscope`. Both work straight away, without logging out: until your next login they start netscope with the group through `sg`, or `newgrp` on distributions without `sg`, such as Arch. Add `--all-processes` to also see which process owns other users' sockets.
 
 **Or manually:** download `netscope-linux-x86_64` or `netscope-windows-x86_64` from the CI artifacts or releases, unpack it, and run `netscope` / `netscope.exe`. No Python needed.
 
@@ -74,6 +74,7 @@ netscope-gui --retention-days 30
 ```bash
 netscope                          # measure 5 s, print processes, connections, listening ports
 netscope --duration 30 --json     # machine-readable
+netscope --watch                  # live view refreshed every 2 s until Ctrl+C, like top
 netscope --no-capture             # sockets only
 netscope --interfaces             # capture devices and libpcap / Npcap version
 netscope --read capture.pcap      # analyse a pcap / pcapng file (e.g. from tcpdump or Wireshark)
